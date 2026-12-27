@@ -37,6 +37,7 @@ canvas{display:block;width:100%;border-radius:2cqw;box-shadow:0 .6cqw .4cqw #ffe
 #desk{height:34cqw;margin:0 -4cqw;padding:0 5cqw 2cqw;border-radius:4cqw 4cqw 6cqw 6cqw;background:linear-gradient(110deg,transparent 20%,#fff5 36%,transparent 56%),linear-gradient(#ae5947,#ffdac3 4%,#ffe5cf 32%,#edab97 84%,#fff1d0 86%,#e49a82 88%,#a95546 99%);box-shadow:0 1cqw 2cqw #743628}
 .round{position:relative;border-radius:50%;width:26cqw;height:26cqw;display:grid;place-items:center;background:linear-gradient(130deg,#8d473c,#fff6d8 24%,#c77c60 43%,#74372c 62%,#ffdfa0 78%,#b96949);box-shadow:0 1.3cqw 1.5cqw #80433999,inset 0 0 .6cqw #803e33}
 #pad:before{content:"";position:absolute;inset:1.5cqw;background:repeating-conic-gradient(from -3deg,#f4c59e 0 6deg,transparent 6deg 45deg),#70413c;border-radius:50%;box-shadow:inset 0 0 2cqw #210c16}
+#pad,#middle button,#go,#stage{touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 #stick{width:18cqw;height:18cqw;border-radius:50%;background:radial-gradient(ellipse 30% 16% at 34% 16%,white,transparent),radial-gradient(circle at 40% 32%,#ffe9ed,#ff99b1 37%,#de4068 61%,#9c2444 69%,#ffa1a7 78%);position:relative;top:-1.5cqw;box-shadow:0 2.2cqw 1cqw #200d17ba;pointer-events:none;transition:transform .24s cubic-bezier(.2,1.8,.4,1)}
 #middle{width:30cqw;text-align:center}
 #middle button{color:#824437;text-shadow:0 1px #fff3dc}
@@ -130,15 +131,19 @@ p{line-height:1.7;margin:10px 0}
 <p>点抓取或按空格启动，再按一次锁定。指针往返一次后自动锁定。浅绿大成功必得卡，得分 ×1.2。深绿小成功有 50% 概率滑落。红色失败。演出中轻触可跳过。</p>
 <p>每开 10 张补满球堆。连续 20 / 40 / 150 张内必得 SR+ / SSR+ / UR，优先补最高档，按最终档位计分。滑落、失败均不计入保底。</p>
 <p id="storage"></p></div></dialog>
-<script>const CARD_IMG={};</script>
-<script src="cards1.js"></script>
-<script src="cards2.js"></script>
-<script src="cards3.js"></script>
-<script src="cards4.js"></script>
-<script src="cards5.js"></script>
-<script src="cards6.js"></script>
-<script src="cards7.js"></script>
-<script src="bgm.js"></script>
+<script>
+const CARD_IMG={};let BGM_SRC=null;const _shards={};
+function loadShard(n){return _shards[n]??=new Promise((res,rej)=>{
+ const t=document.createElement("script");t.src=n;t.onload=res;t.onerror=rej;document.head.append(t)})}
+const shardOf=id=>"cards"+Math.ceil(+id/10)+".js";
+async function ensureCard(id){if(!CARD_IMG[id])await loadShard(shardOf(id));return CARD_IMG[id]}
+function hydrate(scope=document){
+ scope.querySelectorAll("img[data-card]").forEach(async img=>{
+  const src=await ensureCard(img.dataset.card).catch(()=>null);
+  if(src&&img.isConnected)img.src=src;else if(!src)img.remove();
+ });
+}
+</script>
 <script>
 "use strict";
 const $=id=>document.getElementById(id), all=q=>[...document.querySelectorAll(q)];
@@ -427,9 +432,22 @@ function draw(now){
 const aim=$("aim"),go=$("go"),stick=$("stick"),pad=$("pad"),egg=$("egg"),meter=$("meter");
 let vx=0,vy=0,keys={},hold=0,last=0,previous=-1,lo,span,speed;
 const idle=()=>mode==="idle"&&!document.querySelector("dialog[open]");
+const activePtr=new Set(),dragRegs=new Set();
+function centerStick(){stick.style.transition="";stick.style.transform=""}
 function stop(){
- keys={};hold=vx=vy=0;stick.style.transition="";stick.style.transform="";
+ keys={};hold=vx=vy=0;activePtr.clear();
+ dragRegs.forEach(d=>d.id=null);centerStick();
 }
+function ptrEnd(e){
+ activePtr.delete(e.pointerId);
+ if(!activePtr.size){hold=vx=vy=0;dragRegs.forEach(d=>d.id=null);centerStick()}
+}
+addEventListener("pointerdown",e=>{if(e.isPrimary)activePtr.clear();activePtr.add(e.pointerId)},{capture:true,passive:true});
+addEventListener("pointerup",ptrEnd,{capture:true,passive:true});
+addEventListener("pointercancel",ptrEnd,{capture:true,passive:true});
+addEventListener("touchend",e=>{if(!e.touches.length)stop()},{capture:true,passive:true});
+addEventListener("touchcancel",()=>stop(),{capture:true,passive:true});
+addEventListener("pagehide",stop);addEventListener("contextmenu",stop);
 function move(x,y,force=false){
  X=clamp(x,10,350);Y=clamp(y,127,352);
  let dist=26,b=null;
@@ -442,18 +460,25 @@ function move(x,y,force=false){
  aim.innerHTML=b?'<i class="bead" style="--ball:'+colors[b.r]+'"></i><div>瞄准'+names[b.r]+'球（'+ranks[b.r]+'）<br><small>成功区 '+width[b.r]+'% · 浅绿大成功</small></div>':"未瞄准 · 请靠近球体";
 }
 function drag(el,fn,up=()=>{}){
- let id;
+ const reg={id:null};dragRegs.add(reg);
  el.onpointerdown=e=>{
-  if(!idle()||id!=null)return;
-  el.setPointerCapture(e.pointerId);id=e.pointerId;fn(e,el.getBoundingClientRect(),true);
+  if(!idle())return;
+  e.preventDefault();
+  reg.id=e.pointerId; // 新触摸永远覆盖旧状态，旧id卡死不再挡新触摸
+  try{el.setPointerCapture(e.pointerId)}catch(_){}
+  fn(e,el.getBoundingClientRect(),true);
  };
- el.onpointermove=e=>{if(id===e.pointerId&&idle())fn(e,el.getBoundingClientRect(),false)};
- el.onlostpointercapture=el.onpointerup=el.onpointercancel=e=>{if(id===e.pointerId){id=null;up()}};
+ el.onpointermove=e=>{if(reg.id===e.pointerId&&activePtr.has(e.pointerId)&&idle())fn(e,el.getBoundingClientRect(),false)};
+ el.onlostpointercapture=el.onpointerup=el.onpointercancel=e=>{
+  if(reg.id===e.pointerId){reg.id=null;up()}
+ };
 }
 drag(stage,(e,r)=>move((e.clientX-r.left)*360/r.width,(e.clientY-r.top)*400/r.height));
 drag(pad,(e,r)=>{
- let a=(e.clientX-r.left)/r.width*2-1,b=(e.clientY-r.top)/r.height*2-1,d=Math.max(1,Math.hypot(a,b));
- vx=a/d;vy=b/d;stick.style.transition="none";stick.style.transform="translate("+vx*35+"%,"+vy*35+"%)";
+ let a=(e.clientX-r.left)/r.width*2-1,b=(e.clientY-r.top)/r.height*2-1,m=Math.hypot(a,b);
+ if(m<.18){vx=vy=0;centerStick();return} // 死区：轻触不漂移
+ let d=Math.max(1,m);vx=a/d;vy=b/d;
+ stick.style.transition="none";stick.style.transform="translate("+vx*35+"%,"+vy*35+"%)";
 },()=>{vx=vy=0;stick.style.transition="";stick.style.transform=""});
 all("[data-x]").forEach(el=>drag(el,(e,r,first)=>{
  if(first){hold=+el.dataset.x;move(X+hold*5,Y)}
@@ -548,6 +573,7 @@ function finish(){
 }
 function frame(now){
  let dt=clamp((now-last)*.001,0,.04);last=now;
+ if(!activePtr.size&&(vx||vy||hold)){vx=vy=hold=0;centerStick()} // 看门狗：没手指按着就不许动
  if(idle()){
   let a=vx+hold,b=vy;
   for(let [i,j] of Object.values(keys)){a+=i;b+=j}
@@ -580,7 +606,7 @@ function art(c,mini){
  let n=qty(c),r=c.r;
  return `<div class="card ${!n?"unknown":r>=3&&!mini?"foil":""}" style="--ink:${colors[r]};--shine:${r===4?"#ff669c66,#ffe58899,#70ffe288,#929aff77":"#ffe49499"}">
  <em>${c.rarity}</em><b>${n?c.name:""}</b><small>✦ ${c.id} ✦</small>
- ${n?'<img alt="'+c.name+'" src="cards/'+c.id+'.jpg" onerror="this.remove()">':""}
+ ${n?'<img loading="lazy" decoding="async" alt="'+c.name+'" data-card="'+c.id+'" onerror="this.remove()">':""}
  ${mini&&n?'<span class="qty">×'+n+'</span>':""}</div>`;
 }
 function render(){
@@ -591,7 +617,7 @@ function render(){
   let a=visible.filter(c=>c.r===r);
   if(a.length)h+='<h3 style="color:'+colors[r]+'">'+ranks[r]+' · '+names[r]+'球　'+pools[r].filter(qty).length+'/'+pools[r].length+'</h3><div class="grid">'+a.map(c=>'<button data-id="'+c.id+'">'+art(c,true)+(qty(c)?c.name:"???")+'</button>').join("")+'</div>';
  }
- $("groups").innerHTML=h||"该筛选下暂无卡片";
+ $("groups").innerHTML=h||"该筛选下暂无卡片";hydrate($("groups"));
 }
 $("groups").onclick=e=>{
  let el=e.target.closest("[data-id]");if(el)detail(cards[+el.dataset.id-1],false);
@@ -610,7 +636,7 @@ function detail(c,reward){
  $("award").hidden=!won;$("again").hidden=!won;$("share").hidden=!n;$("copylink").hidden=!n;$("sharemsg").textContent="";
  all(".navbtn").forEach(el=>el.hidden=won);
  if(won)$("award").textContent=(shot.up?"保底触发 · ":"")+(shot.big?"大成功":"小成功")+" +"+shot.score;
- big.innerHTML=art(c,false);big.classList.toggle("opening",won);
+ big.innerHTML=art(c,false);hydrate(big);big.classList.toggle("opening",won);
  $("caption").innerHTML=`<strong>${c.rarity} · ${c.name}</strong>　${c.py}<br>${c.info}<br>编号 ${c.id}　基础分 ${base[r]}　${n?won&&n===1?"新收集":"已持有 ×"+n:"未收集 · 请抓"+names[r]+"球"}`;
  if(!view.open)view.showModal();view.scrollTop=0;
 }
@@ -640,10 +666,10 @@ $("reset").onclick=()=>{
 };
 
 // 背景音乐《幸运爪机》默认开，首次点按开始播，可开关并记住
-const bgm=new Audio(BGM_SRC);bgm.loop=true;bgm.volume=.55;
+const bgm=new Audio();bgm.preload="none";bgm.loop=true;bgm.volume=.55;
 if(s.music===undefined)s.music=true;
 function musicText(){$("music").textContent=s.music?"♪开":"♪关"}
-function playBgm(){if(s.music)bgm.play().catch(()=>{})}
+async function playBgm(){if(!s.music)return;if(!bgm.src){await loadShard("bgm.js").catch(()=>{});if(BGM_SRC)bgm.src=BGM_SRC}if(bgm.src)bgm.play().catch(()=>{})}
 $("music").onclick=e=>{e.stopPropagation();stop();s.music=!s.music;save();musicText();if(s.music)playBgm();else bgm.pause()};
 document.addEventListener("pointerdown",playBgm,{once:false});
 musicText();
@@ -654,7 +680,7 @@ $("share").onclick=async()=>{
  const msg=$("sharemsg");
  try{
   let file=null;
-  try{const r=await fetch(CARD_IMG[c.id]);const b=await r.blob();file=new File([b],c.id+"-"+c.name+".jpg",{type:"image/jpeg"})}catch{}
+  try{const r=await fetch(await ensureCard(c.id));const b=await r.blob();file=new File([b],c.id+"-"+c.name+".jpg",{type:"image/jpeg"})}catch{}
   if(file&&navigator.canShare&&navigator.canShare({files:[file]})){
    await navigator.share({title:"山海经抓娃娃抽卡",text,url,files:[file]});msg.textContent="已打开分享";return;
   }
